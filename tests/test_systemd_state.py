@@ -52,6 +52,56 @@ def test_parse_failed_units_exposes_load_active_and_sub():
     ]
 
 
+def test_parse_failed_units_without_description():
+    text = "● foo.service loaded failed failed\n"
+    assert parse_failed_units(text) == [
+        {
+            "unit": "foo.service",
+            "load": "loaded",
+            "active": "failed",
+            "sub": "failed",
+            "description": "",
+        },
+    ]
+
+
+def test_parse_failed_units_star_bullet_no_description():
+    text = "* bar.service loaded failed failed\n"
+    assert parse_failed_units(text) == [
+        {
+            "unit": "bar.service",
+            "load": "loaded",
+            "active": "failed",
+            "sub": "failed",
+            "description": "",
+        },
+    ]
+
+
+def test_parse_failed_units_no_bullet_no_description():
+    text = "baz.service loaded failed failed\n"
+    assert parse_failed_units(text) == [
+        {
+            "unit": "baz.service",
+            "load": "loaded",
+            "active": "failed",
+            "sub": "failed",
+            "description": "",
+        },
+    ]
+
+
+def test_parse_failed_units_skips_non_failed_and_malformed():
+    text = (
+        "● ok.service loaded active running All good\n"
+        "short.line loaded\n"
+        "● real.service loaded failed failed Real failure\n"
+    )
+    result = parse_failed_units(text)
+    assert len(result) == 1
+    assert result[0]["unit"] == "real.service"
+
+
 def test_cli_findings_carry_systemd_state(capsys):
     run(["--format", "json", "--fail-on", "none", "--with-systemd"], reader=StateReader())
     findings = json.loads(capsys.readouterr().out)["findings"]

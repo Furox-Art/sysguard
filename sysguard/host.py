@@ -23,7 +23,7 @@ def parse_failed_units(text: str) -> list[dict[str, str]]:
         tokens = line.split()
         if tokens and tokens[0] in ("●", "*"):
             tokens = tokens[1:]
-        if len(tokens) < 5 or "failed" not in tokens[1:4]:
+        if len(tokens) < 4 or "failed" not in tokens[1:4]:
             continue
         units.append({
             "unit": tokens[0],
