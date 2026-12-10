@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Any
 
-from .checks import include_error_marker, source_marker
+from .checks import config_inputs
 
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -150,18 +150,30 @@ class HostReader:
             return "", False
         if not main:
             return "", True
-        pieces = self._expand_ssh(self.ssh_path, main, depth=0, stack=())
-        return "\n".join(pieces), True
+        segments = self._expand_ssh(self.ssh_path, main, depth=0, stack=())
+        return config_inputs(segments)[0], True
 
     # sshd allows several whitespace-separated Include patterns per line and
     # includes may nest; cap the nesting so a cycle cannot recurse forever.
     _MAX_INCLUDE_DEPTH = 8
 
     def _expand_ssh(self, path: Path, content: str, depth: int,
-                    stack: tuple[Path, ...]) -> list[str]:
-        """Source-tagged lines for one config file, Includes expanded in place."""
-        pieces = [source_marker(path)]
+                    stack: tuple[Path, ...]) -> list[dict[str, str]]:
+        """Segments for one config file, Includes expanded in place.
+
+        A segment is `{"path", "text"}` for config lines or
+        `{"reason", "path", "source"}` for an Include that could not be
+        expanded. Provenance travels in the segment, never in the text (#34).
+        """
+        segments: list[dict[str, str]] = []
+        pending: list[str] = []
         stack = stack + (path.resolve(),)
+
+        def flush() -> None:
+            if pending:
+                segments.append({"path": str(path), "text": "\n".join(pending)})
+                pending.clear()
+
         for line in content.splitlines():
             # sshd parses each line as a C string, so nothing after a NUL is
             # config; cutting there also keeps reader markers unforgeable.
@@ -169,11 +181,15 @@ class HostReader:
             stripped = line.strip()
             parts = stripped.split(None, 1)
             if not stripped.startswith("#") and parts and parts[0].lower() == "include":
+                # Lines after the Include belong to this file again, so the
+                # segment is closed here and reopened below.
+                flush()
                 patterns = parts[1].split("#", 1)[0].split() if len(parts) == 2 else []
                 if not patterns:
                     # A bare or comment-only Include names nothing to read, so
                     # sshd rejects the file; report it instead of an all-clear.
-                    pieces.append(include_error_marker("no-pattern", path))
+                    segments.append({"reason": "no-pattern", "path": str(path),
+                                     "source": str(path)})
                 for pattern in patterns:
                     candidate_pattern = Path(pattern)
                     if not candidate_pattern.is_absolute():
@@ -185,29 +201,47 @@ class HostReader:
                         if self._symlinked_components(candidate_path, path.parent.parent):
                             # A symlinked directory in the Include path hides
                             # which files sshd would really read.
-                            pieces.append(include_error_marker("symlink", candidate))
+                            segments.append({"reason": "symlink", "path": candidate,
+                                             "source": str(path)})
                             continue
                         if candidate_path.resolve() in stack:
-                            pieces.append(include_error_marker("cycle", candidate))
+                            segments.append({"reason": "cycle", "path": candidate,
+                                             "source": str(path)})
                             continue
                         if depth + 1 > self._MAX_INCLUDE_DEPTH:
-                            pieces.append(include_error_marker("depth", candidate))
+                            segments.append({"reason": "depth", "path": candidate,
+                                             "source": str(path)})
                             continue
                         included, reason = self._read_detail(candidate_path)
                         if reason:
                             # An unreadable drop-in hides directives: fail closed.
-                            pieces.append(include_error_marker(reason, candidate))
+                            segments.append({"reason": reason, "path": candidate,
+                                             "source": str(path)})
                         elif included:
-                            pieces.extend(self._expand_ssh(
+                            segments.extend(self._expand_ssh(
                                 candidate_path, included, depth + 1, stack))
-                # Lines after the Include belong to this file again.
-                pieces.append(source_marker(path))
                 continue
-            pieces.append(line)
-        return pieces
+            pending.append(line)
+        flush()
+        return segments
+
+    def ssh_config_segments(self) -> tuple[list[dict[str, str]], bool]:
+        """Return `(segments, readable)` in sshd processing order.
+
+        Each segment carries its own file, so a caller never has to parse
+        provenance out of config text (#34).
+        """
+        if self._symlinked_components(self.ssh_path, self.ssh_path.parent.parent):
+            return [], False
+        main, reason = self._read_detail(self.ssh_path)
+        if reason:
+            return [], False
+        if not main:
+            return [], True
+        return self._expand_ssh(self.ssh_path, main, depth=0, stack=()), True
 
     def ssh_config_sourced(self) -> str:
-        """Return config lines tagged with reader source markers, in sshd processing order."""
+        """Deprecated: plain config text with no markers (see `ssh_config_segments`)."""
         return self.ssh_config_read()[0]
 
     def ssh_config(self) -> str:

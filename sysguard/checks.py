@@ -72,42 +72,80 @@ _INSECURE_SSH = {
 _KNOWN_SSH_KEYWORDS = set(_INSECURE_SSH) | _KBD_ALIASES | {"include", "match"}
 
 
-# Reader markers start with NUL, which config text cannot carry: HostReader
-# cuts every config line at its first NUL, exactly as sshd does.
+# Older readers used NUL-prefixed marker lines to carry provenance inside the
+# config text. The parser no longer trusts the text for that (#34): any NUL
+# cuts its line, as sshd cuts a config line, so a marker attributes nothing.
+# These two helpers stay importable for out-of-tree readers.
 _MARKER = "\x00sysguard:"
 _SOURCE_MARKER = _MARKER + "source "
 _INCLUDE_ERROR_MARKER = _MARKER + "include-error "
 
 
 def source_marker(path: object) -> str:
-    """Return the reader line saying the following config lines come from `path`."""
+    """Deprecated: name `path` in a reader marker line.
+
+    Text is untrusted (#34), so pass provenance out of band with
+    `check_ssh_config(..., sources=...)` instead.
+    """
     return f"{_SOURCE_MARKER}{path}"
 
 
 def include_error_marker(reason: str, path: object) -> str:
-    """Return the reader line saying an Include of `path` was not expanded."""
+    """Deprecated: report an unexpanded Include of `path` as a reader line.
+
+    Pass it out of band with `check_ssh_config(..., include_errors=...)`
+    instead, which keeps the reason and the including file typed.
+    """
     return f"{_INCLUDE_ERROR_MARKER}{reason} {path}"
 
 
-def check_ssh_config(text: str) -> list[Finding]:
+def config_inputs(segments) -> tuple[str, list[tuple[int, str]],
+                                    list[tuple[str, str, str | None]]]:
+    """Turn reader segments into `(text, sources, include_errors)`.
+
+    A segment is `{"path": ..., "text": ...}` for config lines, or
+    `{"reason": ..., "path": ..., "source": ...}` for an Include the reader
+    could not expand. `sources` holds `(start_line, path)` pairs whose offset
+    counts the lines of the text this function returns.
+    """
+    lines: list[str] = []
+    sources: list[tuple[int, str]] = []
+    errors: list[tuple[str, str, str | None]] = []
+    for segment in segments:
+        path = str(segment.get("path") or "")
+        if "reason" in segment:
+            including = segment.get("source")
+            errors.append((str(segment["reason"]), path,
+                           None if including is None else str(including)))
+            continue
+        text = segment.get("text") or ""
+        if text:
+            sources.append((len(lines), path))
+            lines.extend(text.splitlines())
+    return "\n".join(lines), sources, errors
+
+
+def check_ssh_config(text: str, *, sources=None, include_errors=None) -> list[Finding]:
     """Flag effective risky sshd_config values using sshd's first-assignment-wins rule.
 
-    Provenance comes only from reader markers (see `source_marker`). Comments
-    such as `# source: PATH` are ordinary comments, so config text cannot
-    forge where a finding came from.
+    `text` is always untrusted config: each line is cut at its first NUL, as
+    sshd does, so the text can never carry provenance (#34). Provenance comes
+    only from `sources`, a sequence of `(start_line, path)` pairs where the
+    offset is 0-based into `text`, and Includes the reader could not expand
+    come only from `include_errors`, a sequence of `(reason, path,
+    including_path)` triples.
     """
+    lines = [line.split("\x00", 1)[0] for line in text.splitlines()]
+    spans = sorted((int(start), str(path)) for start, path in (sources or ()))
     scope = "global"
     source: str | None = None
+    span_index = 0
     effective: dict[tuple[str, str], tuple[str, tuple[str, str, str], str | None]] = {}
-    include_errors: list[Finding] = []
     no_argument: list[Finding] = []
-    for line in text.splitlines():
-        if line.startswith(_SOURCE_MARKER):
-            source = line[len(_SOURCE_MARKER):]
-            continue
-        if line.startswith(_INCLUDE_ERROR_MARKER):
-            include_errors.append(_include_error(line[len(_INCLUDE_ERROR_MARKER):], source))
-            continue
+    for index, line in enumerate(lines):
+        while span_index < len(spans) and spans[span_index][0] <= index:
+            source = spans[span_index][1]
+            span_index += 1
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -145,7 +183,30 @@ def check_ssh_config(text: str) -> list[Finding]:
         if finding_source:
             detail["source"] = finding_source
         findings.append(Finding(rule[0], "warning", rule[2], detail))
-    return findings + include_errors + no_argument
+    errors = [_include_error(str(reason), str(path),
+                             None if including is None else str(including))
+              for reason, path, including in (include_errors or ())]
+    return findings + errors + no_argument
+
+
+def check_reader_ssh(reader) -> tuple[list[Finding], bool]:
+    """Audit a reader's sshd config; returns `(findings, readable)`.
+
+    Readers that expose `ssh_config_segments()` supply provenance and Include
+    failures out of band. Older readers fall back to text only, which yields
+    findings without `detail.source` but never crashes.
+    """
+    segments = getattr(reader, "ssh_config_segments", None)
+    if callable(segments):
+        parts, readable = segments()
+        text, sources, errors = config_inputs(parts)
+        return check_ssh_config(text, sources=sources, include_errors=errors), readable
+    if hasattr(reader, "ssh_config_read"):
+        text, readable = reader.ssh_config_read()
+        return check_ssh_config(text), readable
+    if hasattr(reader, "ssh_config_sourced"):
+        return check_ssh_config(reader.ssh_config_sourced()), True
+    return check_ssh_config(reader.ssh_config()), True
 
 
 def _no_argument(keyword: str, scope: str, source: str | None) -> Finding:
@@ -159,15 +220,14 @@ def _no_argument(keyword: str, scope: str, source: str | None) -> Finding:
     return Finding("ssh", "unknown", message, detail)
 
 
-def _include_error(body: str, source: str | None) -> Finding:
+def _include_error(reason: str, path: str, source: str | None) -> Finding:
     # An Include cycle or depth cap means part of the config was not audited;
     # fail closed with unknown instead of an all-clear.
-    reason, _, path = body.strip().partition(" ")
-    detail = {"path": path.strip(), "reason": reason}
+    detail = {"path": path, "reason": reason}
     if source:
         detail["source"] = source
     return Finding("ssh", "unknown",
-                   f"sshd Include {detail['path']} could not be fully expanded ({reason})",
+                   f"sshd Include {path} could not be fully expanded ({reason})",
                    detail)
 
 

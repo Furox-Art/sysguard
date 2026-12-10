@@ -39,10 +39,8 @@ def test_match_scope_is_preserved():
 
 
 def test_drop_in_source_is_preserved():
-    text = (f"{source_marker('/etc/ssh/sshd_config.d/kbd.conf')}\n"
-            "KbdInteractiveAuthentication yes\n")
-
-    findings = check_ssh_config(text)
+    # Provenance comes from the caller, never from the config text (#34).
+    findings = check_ssh_config("KbdInteractiveAuthentication yes\n", sources=[(0, "/etc/ssh/sshd_config.d/kbd.conf")])
 
     assert [f.check for f in findings] == [CHECK]
     assert findings[0].detail["source"] == "/etc/ssh/sshd_config.d/kbd.conf"

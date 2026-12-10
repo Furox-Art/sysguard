@@ -1,6 +1,6 @@
 """Intermediate symlink components must not bypass sshd Include linting (#17)."""
 
-from sysguard.checks import check_ssh_config
+from sysguard.checks import check_reader_ssh, check_ssh_config
 from sysguard.host import HostReader
 
 
@@ -12,7 +12,7 @@ def test_symlinked_include_directory_cannot_mask_main_directive(tmp_path):
     main = tmp_path / "sshd_config"
     main.write_text(f"Include {tmp_path}/sshd_config.d/*.conf\nPermitRootLogin yes\n")
 
-    findings = check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    findings = check_reader_ssh(HostReader(ssh_path=main))[0]
 
     assert [f.check for f in findings] == ["ssh.root_login", "ssh"], findings
     assert findings[0].severity == "warning"
@@ -29,7 +29,7 @@ def test_nested_real_directories_are_still_read(tmp_path):
     main = tmp_path / "sshd_config"
     main.write_text(f"Include {tmp_path}/real/outer.conf\n")
 
-    findings = check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    findings = check_reader_ssh(HostReader(ssh_path=main))[0]
 
     assert [(f.check, f.severity) for f in findings] == [
         ("ssh.root_login", "warning")

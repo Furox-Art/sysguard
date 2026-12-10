@@ -1,4 +1,4 @@
-from sysguard.checks import check_ssh_config
+from sysguard.checks import check_reader_ssh, check_ssh_config
 
 
 def test_check_ssh_config_flags_insecure_values_case_insensitively():
@@ -63,7 +63,7 @@ def test_reader_names_the_file_with_the_argument_less_line(tmp_path):
     main = tmp_path / "sshd_config"
     main.write_text("PermitRootLogin\n")
 
-    (finding,) = check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    (finding,) = check_reader_ssh(HostReader(ssh_path=main))[0]
 
     assert finding.severity == "unknown"
     assert finding.detail["reason"] == "no-argument"
@@ -76,7 +76,7 @@ def test_reader_reports_include_without_a_separating_space(tmp_path):
     main = tmp_path / "sshd_config"
     main.write_text("Include#/etc/ssh/other.conf\n")
 
-    (finding,) = check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    (finding,) = check_reader_ssh(HostReader(ssh_path=main))[0]
 
     assert finding.severity == "unknown"
     assert finding.detail["reason"] == "no-argument"
@@ -90,7 +90,7 @@ def test_valid_include_still_expands_beside_an_argument_less_line(tmp_path):
     main = tmp_path / "sshd_config"
     main.write_text(f"Include {dropins}/*.conf\nX11Forwarding\n")
 
-    findings = check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    findings = check_reader_ssh(HostReader(ssh_path=main))[0]
 
     assert [f.check for f in findings] == ["ssh.root_login", "ssh"]
     assert findings[1].detail["reason"] == "no-argument"

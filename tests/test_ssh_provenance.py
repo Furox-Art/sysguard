@@ -1,41 +1,49 @@
-from sysguard.checks import check_ssh_config, source_marker
+"""Findings name the file that supplied the winning directive (#17, #28)."""
+
+from sysguard.checks import check_reader_ssh
 from sysguard.host import HostReader
 
 
-def test_ssh_config_sourced_tags_main_and_dropins(tmp_path):
+def test_reader_names_main_and_dropin(tmp_path):
     dropins = tmp_path / "sshd_config.d"
     dropins.mkdir()
-    (dropins / "a.conf").write_text("PermitRootLogin yes\n")
+    dropin = dropins / "a.conf"
+    dropin.write_text("PermitRootLogin yes\n")
     main = tmp_path / "sshd_config"
     main.write_text(f"Include {dropins}/*.conf\nPasswordAuthentication yes\n")
-    text = HostReader(ssh_path=main).ssh_config_sourced()
-    assert source_marker(dropins / 'a.conf') in text
-    assert source_marker(main) in text
 
+    findings = check_reader_ssh(HostReader(ssh_path=main))[0]
 
-def test_finding_reports_the_winning_line_source():
-    text = (f"{source_marker('/etc/ssh/sshd_config')}\n"
-            "PermitRootLogin no\n"
-            f"{source_marker('/etc/ssh/sshd_config.d/50-cloud-init.conf')}\n"
-            "PermitRootLogin yes\n")
-    findings = check_ssh_config(text)
-    assert findings == []  # sshd keeps the first value, from the main file
-
-
-def test_finding_reports_dropin_source_when_it_wins():
-    text = (f"{source_marker('/etc/ssh/sshd_config')}\n"
-            "Include /etc/ssh/sshd_config.d/*.conf\n"
-            f"{source_marker('/etc/ssh/sshd_config.d/50-cloud-init.conf')}\n"
-            "PermitRootLogin yes\n"
-            "PermitRootLogin no\n")
-    findings = check_ssh_config(text)
-    assert len(findings) == 1
-    assert findings[0].detail == {
-        "scope": "global",
-        "source": "/etc/ssh/sshd_config.d/50-cloud-init.conf",
+    assert {(f.check, f.detail["source"]) for f in findings} == {
+        ("ssh.root_login", str(dropin)),
+        ("ssh.password_auth", str(main)),
     }
 
 
+def test_first_assignment_wins_across_files(tmp_path):
+    dropins = tmp_path / "sshd_config.d"
+    dropins.mkdir()
+    (dropins / "50-cloud-init.conf").write_text("PermitRootLogin yes\n")
+    main = tmp_path / "sshd_config"
+    main.write_text(f"PermitRootLogin no\nInclude {dropins}/*.conf\n")
+
+    assert check_reader_ssh(HostReader(ssh_path=main))[0] == []
+
+
+def test_dropin_wins_when_it_is_read_first(tmp_path):
+    dropins = tmp_path / "sshd_config.d"
+    dropins.mkdir()
+    dropin = dropins / "50-cloud-init.conf"
+    dropin.write_text("PermitRootLogin yes\n")
+    main = tmp_path / "sshd_config"
+    main.write_text(f"Include {dropins}/*.conf\nPermitRootLogin no\n")
+
+    (finding,) = check_reader_ssh(HostReader(ssh_path=main))[0]
+
+    assert finding.detail == {"scope": "global", "source": str(dropin)}
+
+
 def test_plain_text_findings_have_no_source_key():
-    finding = check_ssh_config("PermitRootLogin yes\n")[0]
-    assert finding.detail == {"scope": "global"}
+    from sysguard.checks import check_ssh_config
+
+    assert check_ssh_config("PermitRootLogin yes\n")[0].detail == {"scope": "global"}

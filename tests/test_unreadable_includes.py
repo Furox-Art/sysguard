@@ -1,11 +1,11 @@
 """Unreadable Include drop-ins must fail closed instead of yielding an all-clear (#26)."""
 
-from sysguard.checks import check_ssh_config
+from sysguard.checks import check_reader_ssh, check_ssh_config
 from sysguard.host import MAX_FILE_BYTES, HostReader
 
 
 def _findings_for(main):
-    return check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    return check_reader_ssh(HostReader(ssh_path=main))[0]
 
 
 def test_symlinked_dropin_is_reported_unknown(tmp_path):

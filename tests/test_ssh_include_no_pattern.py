@@ -2,12 +2,12 @@
 
 import pytest
 
-from sysguard.checks import check_ssh_config
+from sysguard.checks import check_reader_ssh, check_ssh_config
 from sysguard.host import HostReader
 
 
 def _findings_for(main):
-    return check_ssh_config(HostReader(ssh_path=main).ssh_config_sourced())
+    return check_reader_ssh(HostReader(ssh_path=main))[0]
 
 
 @pytest.mark.parametrize("line", [
@@ -66,13 +66,12 @@ def test_normal_include_still_expands_without_unknown(tmp_path):
     assert any(f.check == "ssh.root_login" for f in findings)
 
 
-def test_check_ssh_config_marker_reports_no_pattern():
-    from sysguard.checks import include_error_marker, source_marker
-
-    text = "\n".join([source_marker("/etc/ssh/sshd_config"),
-                      include_error_marker("no-pattern", "/etc/ssh/sshd_config")])
-
-    (finding,) = check_ssh_config(text)
+def test_check_ssh_config_include_error_reports_no_pattern():
+    # The reader reports a bare Include out of band; text never carries it (#34).
+    (finding,) = check_ssh_config(
+        "",
+        include_errors=[("no-pattern", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config")],
+    )
 
     assert finding.severity == "unknown"
     assert finding.detail == {"path": "/etc/ssh/sshd_config", "reason": "no-pattern",
