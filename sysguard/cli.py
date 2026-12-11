@@ -58,6 +58,8 @@ def run(argv=None, reader=None) -> int:
     selected = _DEFAULT_CHECKS
     if args.only:
         selected = tuple(name.strip() for name in args.only.split(",") if name.strip())
+        if not selected:
+            parser.error(f"no checks selected in --only: {args.only!r}")
         unknown = [name for name in selected if name not in _ALL_CHECKS]
         if unknown:
             parser.error(f"unknown check(s): {', '.join(unknown)}")
